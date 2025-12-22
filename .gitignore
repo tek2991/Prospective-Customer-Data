@@ -1,7 +1,36 @@
-node_modules/
-dist/
-passwords.js
+# Environment variables
 .env
+.env.local
+.env.production
+
+# Firebase private keys
 serviceAccountKey.json
-offices.csv
+
+# Passwords
+passwords.js
+
+# Local data
+*.csv
 offices.json
+
+# Build
+dist/
+node_modules/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+npm-debug.log*
+
+# Testing
+coverage/

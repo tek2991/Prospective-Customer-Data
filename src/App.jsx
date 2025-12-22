@@ -1,16 +1,52 @@
 import React, { useState, useEffect } from 'react';
-import { ChevronRight, ChevronLeft, Check, Plus, Trash2, Download, Lock, Shield } from 'lucide-react';
+import { ChevronRight, ChevronLeft, Check, Plus, Trash2, Shield } from 'lucide-react';
 
-// Firebase configuration - Replace with your Firebase project credentials
+// Firebase configuration - Using environment variables
 const FIREBASE_CONFIG = {
-  apiKey: "AIzaSyBWCwY-ofJMd7fRHTWG2Fq8XLZV9Rgngtc",
-  authDomain: "prospective-po-customer.firebaseapp.com",
-  databaseURL: "https://prospective-po-customer-default-rtdb.firebaseio.com",
-  projectId: "prospective-po-customer",
-  storageBucket: "prospective-po-customer.firebasestorage.app",
-  messagingSenderId: "704416816388",
-  appId: "1:704416816388:web:815ef516ea5b3a0fe28451",
-  measurementId: "G-KDQZVQW6M4"
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
+  databaseURL: import.meta.env.VITE_FIREBASE_DATABASE_URL,
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
+  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
+  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
+  appId: import.meta.env.VITE_FIREBASE_APP_ID,
+  measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID
+};
+
+// reCAPTCHA Site Key for App Check
+const RECAPTCHA_SITE_KEY = import.meta.env.VITE_RECAPTCHA_SITE_KEY || "";
+
+// User passkey from environment variable
+const USER_PASSKEY = import.meta.env.VITE_USER_PASSKEY || "";
+
+// Session storage helpers for storing user's own submissions locally
+const saveSubmissionToSession = (submission) => {
+  try {
+    const existing = sessionStorage.getItem('mySubmissions');
+    const submissions = existing ? JSON.parse(existing) : [];
+    submissions.push({
+      ...submission,
+      id: Date.now(),
+      localTimestamp: new Date().toISOString()
+    });
+    sessionStorage.setItem('mySubmissions', JSON.stringify(submissions));
+  } catch (error) {
+    console.error('Error saving to session:', error);
+  }
+};
+
+const getSessionSubmissions = () => {
+  try {
+    const data = sessionStorage.getItem('mySubmissions');
+    return data ? JSON.parse(data) : [];
+  } catch (error) {
+    console.error('Error reading session:', error);
+    return [];
+  }
+};
+
+const clearSessionSubmissions = () => {
+  sessionStorage.removeItem('mySubmissions');
 };
 
 export default function DataCollectionForm() {
@@ -47,35 +83,65 @@ export default function DataCollectionForm() {
     remarks: ''
   });
   const [lastSubmittedOffice, setLastSubmittedOffice] = useState(null);
-  const [showPasswordModal, setShowPasswordModal] = useState(false);
-  const [downloadPassword, setDownloadPassword] = useState('');
-  const [adminPassword, setAdminPassword] = useState(null);
   
   // User passkey authentication
   const [isAuthenticated, setIsAuthenticated] = useState(false);
-  const [userPasskey, setUserPasskey] = useState('');
   const [enteredPasskey, setEnteredPasskey] = useState('');
   const [passkeyError, setPasskeyError] = useState(false);
 
-  // Initialize Firebase
+  // View submissions modal
+  const [showMySubmissions, setShowMySubmissions] = useState(false);
+  const [mySubmissions, setMySubmissions] = useState([]);
+
+  // Initialize Firebase with App Check
   useEffect(() => {
     const initFirebase = async () => {
       try {
+        // Import Firebase modules
         const firebase = await import('https://www.gstatic.com/firebasejs/9.22.0/firebase-app.js');
         const { getDatabase, ref, get, set, push } = await import('https://www.gstatic.com/firebasejs/9.22.0/firebase-database.js');
+        const { getAuth, signInAnonymously } = await import('https://www.gstatic.com/firebasejs/9.22.0/firebase-auth.js');
+        const { initializeAppCheck, ReCaptchaV3Provider } = await import('https://www.gstatic.com/firebasejs/9.22.0/firebase-app-check.js');
         
+        // Initialize Firebase
         const app = firebase.initializeApp(FIREBASE_CONFIG);
         const db = getDatabase(app);
+        const auth = getAuth(app);
         
+        // Initialize App Check if reCAPTCHA key is provided
+        if (RECAPTCHA_SITE_KEY) {
+          try {
+            const appCheck = initializeAppCheck(app, {
+              provider: new ReCaptchaV3Provider(RECAPTCHA_SITE_KEY),
+              isTokenAutoRefreshEnabled: true
+            });
+            console.log('App Check initialized successfully');
+          } catch (appCheckError) {
+            console.warn('App Check initialization failed:', appCheckError);
+            // Continue without App Check - will work in grace period
+          }
+        } else {
+          console.warn('reCAPTCHA site key not configured - App Check disabled');
+        }
+        
+        // Store Firebase instances globally
         window.firebaseApp = app;
         window.firebaseDb = db;
+        window.firebaseAuth = auth;
         window.firebaseRef = ref;
         window.firebaseGet = get;
         window.firebaseSet = set;
         window.firebasePush = push;
+        window.signInAnonymously = signInAnonymously;
         
         setFirebaseInitialized(true);
-        await loadUserPasskey();
+        
+        // Check if passkey is configured
+        if (!USER_PASSKEY) {
+          alert('User passkey not configured. Please contact administrator.');
+        }
+        
+        setLoading(false);
       } catch (error) {
         console.error('Firebase initialization error:', error);
         alert('Error connecting to Firebase. Please check your configuration.');
@@ -86,32 +152,24 @@ export default function DataCollectionForm() {
     initFirebase();
   }, []);
 
-  const loadUserPasskey = async () => {
-    try {
-      const passkeyRef = window.firebaseRef(window.firebaseDb, 'config/userPasskey');
-      const snapshot = await window.firebaseGet(passkeyRef);
-      
-      if (snapshot.exists()) {
-        setUserPasskey(snapshot.val());
-      } else {
-        console.error('User passkey not configured in Firebase');
-        alert('User passkey not configured. Please contact administrator.');
-      }
-    } catch (error) {
-      console.error('Error loading user passkey:', error);
-      alert('Error loading configuration: ' + error.message);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const handlePasskeySubmit = async () => {
-    if (enteredPasskey === userPasskey) {
+    if (enteredPasskey === USER_PASSKEY) {
       setIsAuthenticated(true);
       setPasskeyError(false);
       setLoading(true);
-      await loadOfficeData();
-      await loadAdminPassword();
+      
+      try {
+        // Sign in anonymously with Firebase Auth
+        await window.signInAnonymously(window.firebaseAuth);
+        console.log('Anonymous authentication successful');
+        
+        // Load office data
+        await loadOfficeData();
+      } catch (error) {
+        console.error('Authentication error:', error);
+        alert('Error authenticating: ' + error.message);
+      }
+      
       setLoading(false);
     } else {
       setPasskeyError(true);
@@ -135,21 +193,6 @@ export default function DataCollectionForm() {
     } catch (error) {
       console.error('Error loading office data:', error);
       alert('Error loading office data: ' + error.message);
-    }
-  };
-
-  const loadAdminPassword = async () => {
-    try {
-      const passwordRef = window.firebaseRef(window.firebaseDb, 'config/adminPassword');
-      const snapshot = await window.firebaseGet(passwordRef);
-      
-      if (snapshot.exists()) {
-        setAdminPassword(snapshot.val());
-      } else {
-        console.error('Admin password not configured in Firebase');
-      }
-    } catch (error) {
-      console.error('Error loading admin password:', error);
     }
   };
 
@@ -198,53 +241,6 @@ export default function DataCollectionForm() {
     });
   };
 
-  const handleDownloadClick = () => {
-    setShowPasswordModal(true);
-    setDownloadPassword('');
-  };
-
-  const handlePasswordSubmit = async () => {
-    if (downloadPassword === adminPassword) {
-      setShowPasswordModal(false);
-      setDownloadPassword('');
-      await downloadAllData();
-    } else {
-      alert('Incorrect password!');
-      setDownloadPassword('');
-    }
-  };
-
-  const downloadAllData = async () => {
-    try {
-      const submissionsRef = window.firebaseRef(window.firebaseDb, 'submissions');
-      const snapshot = await window.firebaseGet(submissionsRef);
-      
-      if (!snapshot.exists()) {
-        alert('No submissions found to download');
-        return;
-      }
-
-      const data = snapshot.val();
-      const allSubmissions = Object.keys(data).map(key => ({
-        id: key,
-        ...data[key]
-      }));
-
-      const dataStr = JSON.stringify(allSubmissions, null, 2);
-      const dataBlob = new Blob([dataStr], { type: 'application/json' });
-      const url = URL.createObjectURL(dataBlob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `all_submissions_${Date.now()}.json`;
-      link.click();
-      
-      alert(`Downloaded ${allSubmissions.length} submissions`);
-    } catch (error) {
-      console.error('Download error:', error);
-      alert('Error downloading data: ' + error.message);
-    }
-  };
-
   const handleSubmit = async () => {
     if (formData.familyMembers.length === 0) {
       alert('Please add at least one family member');
@@ -260,11 +256,23 @@ export default function DataCollectionForm() {
       submittedDate: new Date().toLocaleDateString('en-IN')
     };
 
+    // console.log('Submitting data:', JSON.stringify(submissionData, null, 2));
+
     try {
       const submissionsRef = window.firebaseRef(window.firebaseDb, 'submissions');
       await window.firebasePush(submissionsRef, submissionData);
       
-      alert('Data submitted successfully!');
+      // Track last submission time for rate limiting
+      const auth = window.firebaseAuth;
+      if (auth.currentUser) {
+        const userRef = window.firebaseRef(window.firebaseDb, `users/${auth.currentUser.uid}/lastSubmit`);
+        await window.firebaseSet(userRef, Date.now());
+      }
+      
+      // Save to session storage for user to view locally
+      saveSubmissionToSession(submissionData);
+      
+      alert('Data submitted successfully! You can view your submissions using the "View My Submissions" button below.');
       
       setLastSubmittedOffice(selectedOffice);
       setStep(1);
@@ -278,7 +286,13 @@ export default function DataCollectionForm() {
       });
     } catch (error) {
       console.error('Submission error:', error);
-      alert('Error submitting data: ' + error.message);
+      
+      // Better error messages
+      if (error.code === 'PERMISSION_DENIED') {
+        alert('Permission denied. You may be submitting too quickly. Please wait a moment and try again.');
+      } else {
+        alert('Error submitting data: ' + error.message);
+      }
     } finally {
       setSubmitting(false);
     }
@@ -320,10 +334,17 @@ export default function DataCollectionForm() {
               
               <button
                 onClick={handlePasskeySubmit}
-                className="w-full bg-indigo-600 text-white py-3 rounded-lg hover:bg-indigo-700 transition font-medium"
+                disabled={!USER_PASSKEY}
+                className="w-full bg-indigo-600 text-white py-3 rounded-lg hover:bg-indigo-700 transition font-medium disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 Access System
               </button>
+              
+              {!USER_PASSKEY && (
+                <p className="text-amber-600 text-sm mt-4 text-center">
+                  ⚠️ Passkey not configured. Please contact administrator.
+                </p>
+              )}
             </>
           )}
         </div>
@@ -345,53 +366,6 @@ export default function DataCollectionForm() {
   return (
     <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100 py-8 px-4">
       <div className="max-w-4xl mx-auto">
-        {showPasswordModal && (
-          <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
-            <div className="bg-white rounded-lg shadow-xl max-w-md w-full p-6">
-              <div className="flex items-center mb-4">
-                <Lock className="text-indigo-600 mr-3" size={24} />
-                <h2 className="text-xl font-bold text-gray-800">Admin Access Required</h2>
-              </div>
-              <p className="text-gray-600 mb-4">Please enter the admin password to download data.</p>
-              <input
-                type="password"
-                value={downloadPassword}
-                onChange={(e) => setDownloadPassword(e.target.value)}
-                onKeyPress={(e) => e.key === 'Enter' && handlePasswordSubmit()}
-                placeholder="Enter password"
-                className="w-full border border-gray-300 rounded-lg px-4 py-2 mb-4 focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
-                autoFocus
-              />
-              <div className="flex gap-3">
-                <button
-                  onClick={() => {
-                    setShowPasswordModal(false);
-                    setDownloadPassword('');
-                  }}
-                  className="flex-1 border border-gray-300 text-gray-700 py-2 rounded-lg hover:bg-gray-50 transition"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={handlePasswordSubmit}
-                  className="flex-1 bg-indigo-600 text-white py-2 rounded-lg hover:bg-indigo-700 transition"
-                >
-                  Submit
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        <div className="fixed bottom-6 right-6 z-40">
-          <button
-            onClick={handleDownloadClick}
-            className="bg-indigo-600 text-white px-4 py-3 rounded-lg hover:bg-indigo-700 transition flex items-center shadow-lg"
-          >
-            <Download className="mr-2" size={18} /> Download All Data
-          </button>
-        </div>
-
         <div className="bg-white rounded-lg shadow-xl overflow-hidden">
           <div className="bg-indigo-600 text-white p-6">
             <h1 className="text-3xl font-bold">Prospective Customer Data Collection</h1>
@@ -774,6 +748,83 @@ export default function DataCollectionForm() {
             )}
           </div>
         </div>
+
+        {/* View My Submissions and Clear Data Buttons */}
+        <div className="mt-4 flex gap-3">
+          <button
+            onClick={() => {
+              setMySubmissions(getSessionSubmissions());
+              setShowMySubmissions(true);
+            }}
+            className="flex-1 bg-white text-indigo-600 border-2 border-indigo-600 py-3 rounded-lg hover:bg-indigo-50 transition font-medium shadow"
+          >
+            View My Submissions ({getSessionSubmissions().length})
+          </button>
+          <button
+            onClick={() => {
+              if (confirm('Clear all locally stored submissions? This will not delete data from the server.')) {
+                clearSessionSubmissions();
+                alert('Local submissions cleared');
+              }
+            }}
+            className="bg-red-600 text-white px-6 py-3 rounded-lg hover:bg-red-700 transition font-medium shadow"
+          >
+            Clear Local Data
+          </button>
+        </div>
+
+        {/* My Submissions Modal */}
+        {showMySubmissions && (
+          <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4 overflow-y-auto">
+            <div className="bg-white rounded-lg shadow-xl max-w-4xl w-full max-h-[90vh] overflow-y-auto">
+              <div className="sticky top-0 bg-indigo-600 text-white p-6 flex justify-between items-center">
+                <h2 className="text-2xl font-bold">My Submissions ({mySubmissions.length})</h2>
+                <button
+                  onClick={() => setShowMySubmissions(false)}
+                  className="text-white hover:text-indigo-200 text-3xl font-bold leading-none"
+                >
+                  ×
+                </button>
+              </div>
+              <div className="p-6">
+                {mySubmissions.length === 0 ? (
+                  <p className="text-gray-600 text-center py-8">No submissions yet</p>
+                ) : (
+                  <div className="space-y-4">
+                    {mySubmissions.map((submission, index) => (
+                      <div key={submission.id || index} className="border border-gray-200 rounded-lg p-4 bg-gray-50">
+                        <div className="grid grid-cols-2 gap-3 mb-3">
+                          <div><span className="font-medium">Office:</span> {submission.office?.office_name}</div>
+                          <div><span className="font-medium">Village:</span> {submission.villageName}</div>
+                          <div><span className="font-medium">Gram Panchayat:</span> {submission.gramPanchayat}</div>
+                          <div><span className="font-medium">House Holder:</span> {submission.houseHolderName}</div>
+                          <div className="col-span-2"><span className="font-medium">Submitted:</span> {new Date(submission.submittedAt).toLocaleString('en-IN')}</div>
+                        </div>
+                        <div className="border-t pt-3 mt-3">
+                          <p className="font-medium mb-2">Family Members ({submission.familyMembers?.length || 0}):</p>
+                          <div className="space-y-2">
+                            {submission.familyMembers?.map((member, idx) => (
+                              <div key={idx} className="text-sm bg-white p-2 rounded border border-gray-200">
+                                <span className="font-medium">{member.name}</span> - {member.gender}, {member.age} years, {member.country}
+                                {(member.posbAc || member.pli || member.rpli) && (
+                                  <div className="text-xs text-gray-600 mt-1">
+                                    {member.posbAc && <span className="mr-2">POSB: {member.posbAcNo}</span>}
+                                    {member.pli && <span className="mr-2">PLI: {member.pliNo}</span>}
+                                    {member.rpli && <span>RPLI: {member.rpliNo}</span>}
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
